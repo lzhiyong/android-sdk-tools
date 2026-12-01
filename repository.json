@@ -117,7 +117,8 @@
     },
     {
         "path": "src/musl-fts",
-        "url": "https://github.com/void-linux/musl-fts"
+        "url": "https://github.com/void-linux/musl-fts",
+        "branch": "v1.2.7"
     },
     {
         "path": "src/native",
