@@ -96,7 +96,7 @@ int __get_resolv_conf(struct resolvconf *conf, char *search, size_t search_sz)
 no_resolv_conf:
 	/* no usable config on Android: public DNS servers */
 	if (!nns && android) {
-		static const char fallback[][16] = { "223.5.5.5", "8.8.8.8", "1.1.1.1" };
+		static const char fallback[][16] = { "8.8.8.8", "1.1.1.1", "223.5.5.5" };
 		for (; nns < 3 && nns < MAXNS; nns++)
 			__lookup_ipliteral(conf->ns+nns, fallback[nns], AF_UNSPEC);
 	}
