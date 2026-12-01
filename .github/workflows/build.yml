@@ -10,10 +10,22 @@ on:
   workflow_dispatch:
     inputs:
       toolchain:
-        description: 'toolchain'
+        description: 'toolchain: ndk (bionic), zig (musl), all (both)'
         type: choice
-        options: [ ndk, zig ]
+        options: [ ndk, zig, all ]
         default: ndk
+      aosp_tag:
+        description: 'AOSP tag to build, empty: AOSP_TAG of this workflow'
+        type: string
+        default: ''
+      build_number:
+        description: 'version suffix of adb etc., empty: the AOSP tag'
+        type: string
+        default: ''
+      termux_usb:
+        description: 'adb/fastboot with termux-usb (libtermuxadb)'
+        type: boolean
+        default: true
       release:
         description: 'publish to GitHub Releases'
         type: boolean
@@ -23,22 +35,27 @@ permissions:
   contents: write
 
 env:
-  TOOLCHAIN: ${{ inputs.toolchain || 'ndk' }}
   LINK: static
-  NDK_VERSION: r27c
-  ZIG_VERSION: 0.13.0
+  NDK_VERSION: r30
+  ZIG_VERSION: 0.17.1
+  AOSP_TAG: ${{ inputs.aosp_tag || 'android-17.0.0_r1' }}
+  BUILD_NUMBER: ${{ inputs.build_number }}
+  TERMUX_USB: ${{ (github.event_name != 'workflow_dispatch' || inputs.termux_usb) && 'ON' || 'OFF' }}
+  # only used by the zig (musl) builds
+  MUSL_FTS_REF: v1.2.7
+  MIMALLOC_REF: v3.7.2
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
 
 jobs:
   # read the version, fetch the AOSP sources and build the host protoc once,
   # then share them with every build job through the cache
   prepare:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       cache-key: ${{ steps.version.outputs.cache-key }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read PLATFORM_TOOLS_VERSION
         id: version
@@ -50,12 +67,12 @@ jobs:
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "cache-key=sources-$VERSION-${{ hashFiles('repository.json', 'get_source.py', 'build.py', 'patches/**') }}" >> "$GITHUB_OUTPUT"
+          echo "cache-key=sources-$VERSION-$AOSP_TAG-$BUILD_NUMBER-$MUSL_FTS_REF-${{ hashFiles('repository.json', 'get_source.py', 'build.py', 'patches/**') }}" >> "$GITHUB_OUTPUT"
           echo "platform-tools version: $VERSION"
 
       - name: Check sources cache
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             src
@@ -72,14 +89,28 @@ jobs:
 
       - name: Setup Go
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: stable
           cache: false
 
+      # get_source.py checks for cargo
+      - name: Setup Rust
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Fetch sources
         if: steps.cache.outputs.cache-hit != 'true'
-        run: python3 get_source.py --tags "platform-tools-${{ steps.version.outputs.version }}"
+        run: |
+          args=(--tags "$AOSP_TAG")
+          if [ -n "$BUILD_NUMBER" ]; then
+            args+=(--build-number "$BUILD_NUMBER")
+          fi
+          python3 get_source.py "${args[@]}"
+          # fts() for the musl builds
+          if [ ! -f src/musl-fts/fts.c ]; then
+            git clone --depth 1 --branch "$MUSL_FTS_REF" https://github.com/void-linux/musl-fts src/musl-fts
+          fi
 
       - name: Build host protoc
         if: steps.cache.outputs.cache-hit != 'true'
@@ -87,7 +118,7 @@ jobs:
 
       - name: Save sources cache
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             src
@@ -97,13 +128,18 @@ jobs:
 
   build:
     needs: prepare
-    runs-on: ubuntu-24.04
+    name: build (${{ matrix.toolchain }}, ${{ matrix.arch }})
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
+        # push and pull_request have no inputs: ndk
+        toolchain: ${{ fromJSON(inputs.toolchain == 'all' && '["ndk","zig"]' || inputs.toolchain == 'zig' && '["zig"]' || '["ndk"]') }}
         arch: [ aarch64, arm, x86_64, i686 ]
+    env:
+      TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Free disk space
         run: |
@@ -117,13 +153,13 @@ jobs:
 
       # boringssl may look for go at configure time
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: stable
           cache: false
 
       - name: Restore sources
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             src
@@ -131,6 +167,26 @@ jobs:
             host-tools
           key: ${{ needs.prepare.outputs.cache-key }}
           fail-on-cache-miss: true
+
+      - name: Select targets
+        id: target
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          case "$ARCH" in
+            aarch64) zig=aarch64-linux-musl;   musl=aarch64-unknown-linux-musl;    android=aarch64-linux-android ;;
+            arm)     zig=arm-linux-musleabihf; musl=armv7-unknown-linux-musleabihf; android=armv7-linux-androideabi ;;
+            x86_64)  zig=x86_64-linux-musl;    musl=x86_64-unknown-linux-musl;     android=x86_64-linux-android ;;
+            i686)    zig=x86-linux-musl;       musl=i686-unknown-linux-musl;       android=i686-linux-android ;;
+          esac
+          if [ "$TOOLCHAIN" = zig ]; then rust=$musl; else rust=$android; fi
+          echo "zig=$zig" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ steps.target.outputs.rust }}
 
       - name: Setup NDK
         id: ndk
@@ -142,40 +198,76 @@ jobs:
 
       - name: Setup zig
         if: env.TOOLCHAIN == 'zig'
-        uses: mlugg/setup-zig@v1
+        uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+
+      # the musl wrappers of tools/zig, plus mimalloc.o which they link in
+      - name: Setup zig wrappers
+        if: env.TOOLCHAIN == 'zig'
+        run: |
+          git clone --depth 1 --branch "$MIMALLOC_REF" https://github.com/microsoft/mimalloc "$RUNNER_TEMP/mimalloc"
+          chmod +x tools/zig/bin/aarch64-linux-musl-cc
+          sh tools/zig/add-zig-targets.sh -b "$PWD/tools/zig/bin" -m "$RUNNER_TEMP/mimalloc"
 
       - name: Build
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ARCH: ${{ matrix.arch }}
+          ZIG_TRIPLE: ${{ steps.target.outputs.zig }}
         run: |
-          python3 build.py \
-            --toolchain "$TOOLCHAIN" \
-            --arch "${{ matrix.arch }}" \
-            --link "$LINK" \
-            --protoc host-tools/protoc \
-            --output-dir dist
+          if [ "$TOOLCHAIN" = zig ]; then
+            # not build.py --toolchain zig: the musl patches need -DRUST_TARGET,
+            # which build.py only passes with --cc
+            prefix="$PWD/tools/zig/bin/$ZIG_TRIPLE"
+            toolchain=(--cc="$prefix-cc" --cxx="$prefix-c++")
+          else
+            toolchain=(--toolchain=ndk --arch="$ARCH")
+          fi
+          # 32-bit ARM: the Rust code fails to assemble with several codegen units
+          if [ "$ARCH" = arm ]; then
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+          fi
+          python3 build.py "${toolchain[@]}" \
+            --link="$LINK" \
+            --protoc=host-tools/protoc \
+            --output-dir=dist \
+            -- -DSDK_TERMUX_USB="$TERMUX_USB"
+
+      - name: Check binaries
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [ "$TOOLCHAIN" = zig ]; then dir=build/host-$LINK-$ARCH; else dir=build/ndk-$LINK-$ARCH; fi
+          file "$dir/bin/platform-tools/adb" "$dir/bin/build-tools/aapt2"
+          # static x86 binaries can run on the runner
+          if [ "$TOOLCHAIN" = zig ] && { [ "$ARCH" = x86_64 ] || [ "$ARCH" = i686 ]; }; then
+            "$dir/bin/platform-tools/adb" version
+          fi
+
+      # the zip names of build.py don't tell the toolchains apart
+      - name: Rename package
+        run: mv "dist/android-sdk-tools-$LINK-${{ matrix.arch }}.zip" "dist/android-sdk-tools-$TOOLCHAIN-$LINK-${{ matrix.arch }}.zip"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: android-sdk-tools-${{ env.LINK }}-${{ matrix.arch }}
-          path: dist/android-sdk-tools-${{ env.LINK }}-${{ matrix.arch }}.zip
+          name: android-sdk-tools-${{ matrix.toolchain }}-${{ env.LINK }}-${{ matrix.arch }}
+          path: dist/android-sdk-tools-${{ matrix.toolchain }}-${{ env.LINK }}-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   release:
     needs: [ prepare, build ]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     concurrency:
       group: release
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: android-sdk-tools-*
           path: dist
