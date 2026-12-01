@@ -28,6 +28,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 VERSION_HEADER = ROOT / 'patches/misc/platform_tools_version.h'
+# replacements of files in the lib directory of zig, same relative paths
+ZIG_PATCH_DIR = ROOT / 'patches/musl/zig/lib'
 
 
 def tools_version():
@@ -110,6 +112,41 @@ def set_build_number(number):
     print('build number: {}'.format(number))
 
 
+def zig_lib_dir(zig):
+    result = subprocess.run([zig, 'env'], capture_output=True, text=True)
+    # zig env prints JSON before 0.15 and ZON afterwards
+    match = re.search(r'(?:"lib_dir"|\.lib_dir)\s*[:=]\s*"([^"]+)"', result.stdout)
+    if result.returncode != 0 or match is None:
+        sys.exit('can not get the lib directory from "{} env"'.format(zig))
+    # a relative path is relative to the current directory
+    return Path(match.group(1)).resolve()
+
+
+def patch_zig(zig):
+    """make the musl of zig work on Android, it changes the zig installation,
+    the original files are kept as *.orig"""
+    lib_dir = zig_lib_dir(zig)
+    print('patching zig: {}'.format(lib_dir))
+    for source in sorted(ZIG_PATCH_DIR.rglob('*.c')):
+        name = source.relative_to(ZIG_PATCH_DIR)
+        target = lib_dir / name
+        # a new file would not be compiled, this zig has a different layout
+        if not target.is_file():
+            print('  {}: not found in zig, skipped'.format(name))
+            continue
+        if target.read_bytes() == source.read_bytes():
+            print('  {}: already applied'.format(name))
+            continue
+        backup = target.with_name(target.name + '.orig')
+        try:
+            if not backup.exists():
+                shutil.copy2(target, backup)
+            shutil.copyfile(source, target)
+        except PermissionError:
+            sys.exit('no permission to write {}'.format(target.parent))
+        print('  {}: applied'.format(name))
+
+
 def patches(tags, build_number=None):
     inc = ROOT / 'src/incremental_delivery/sysprop/include'
     inc.mkdir(parents=True, exist_ok=True)
@@ -154,7 +191,17 @@ def main():
     parser.add_argument('--skip-patch', action='store_true', help='only clone, do not patch the sources')
     parser.add_argument('--build-number', type=build_number_type,
                         help='version suffix of adb, fastboot etc, default is the cloned tag')
+    parser.add_argument('--zig', default=shutil.which('zig'),
+                        help='zig whose musl sources are patched, default is the zig in PATH')
+    parser.add_argument('--skip-zig-patch', action='store_true', help='do not modify the zig installation')
+    parser.add_argument('--zig-patch-only', action='store_true', help='only patch zig, no AOSP sources')
     args = parser.parse_args()
+
+    if args.zig_patch_only:
+        if not args.zig:
+            sys.exit('can not find zig, please set --zig')
+        patch_zig(args.zig)
+        return
 
     # check necessary packages
     for command in ('git', 'patch', 'go', 'bison', 'flex', 'cargo'):
@@ -175,6 +222,8 @@ def main():
 
     if not args.skip_patch:
         patches(args.tags, args.build_number)
+        if args.zig and not args.skip_zig_patch:
+            patch_zig(args.zig)
 
     print('download success!!')
 

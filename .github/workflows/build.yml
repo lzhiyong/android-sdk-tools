@@ -202,6 +202,11 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
+      # the sources come from the cache, so patch the musl of this zig here
+      - name: Patch zig musl
+        if: env.TOOLCHAIN == 'zig'
+        run: python3 get_source.py --zig-patch-only
+
       # the musl wrappers of tools/zig, plus mimalloc.o which they link in
       - name: Setup zig wrappers
         if: env.TOOLCHAIN == 'zig'
