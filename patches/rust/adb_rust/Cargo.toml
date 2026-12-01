@@ -1,0 +1,19 @@
+# One staticlib for all Rust code of adb/fastboot. Linking two Rust staticlibs
+# into one executable would bundle the Rust std twice.
+[package]
+name = "adb_rust"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+adb_mdns = { path = "../../../src/adb/client/adbmdns" }
+libtermuxadb = { path = "../../termux/libtermuxadb", optional = true }
+
+[features]
+termux = ["dep:libtermuxadb"]
+
+[workspace]

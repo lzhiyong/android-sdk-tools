@@ -1,0 +1,53 @@
+diff --git a/adb/client/adbmdns/Cargo.toml b/adb/client/adbmdns/Cargo.toml
+index 63e08e6..bf74f06 100644
+--- a/adb/client/adbmdns/Cargo.toml
++++ b/adb/client/adbmdns/Cargo.toml
+@@ -14,11 +14,11 @@ simple-dns = "0.11.0"
+ zerocopy = { version = "0.8.26", features = ["derive"] }
+ libc = "0.2.174"
+ anyhow = "1.0.99"
+-nix = { version = "0.29.0", features = ["socket", "uio"] }
++nix = { version = "0.29.0", features = ["socket", "uio", "net"] }
+ if-addrs = "0.14.0"
+ mio = { version = "1.1.0", features = ["net", "os-poll"] }
+ 
+-[dependencies.windows-sys]
++[target.'cfg(windows)'.dependencies.windows-sys]
+ version = "0.61.1"
+ features = [
+     "Win32_Foundation",
+diff --git a/adb/client/adbmdns/netwatch.rs b/adb/client/adbmdns/netwatch.rs
+index 69fe3de..486d2e4 100644
+--- a/adb/client/adbmdns/netwatch.rs
++++ b/adb/client/adbmdns/netwatch.rs
+@@ -20,7 +20,7 @@ pub mod netwatch_windows;
+ #[cfg(target_os = "macos")]
+ pub mod netwatch_darwin;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ pub mod netwatch_linux;
+ 
+ #[cfg(target_os = "windows")]
+@@ -29,7 +29,7 @@ pub use netwatch_windows::monitor_network_changes_native;
+ #[cfg(target_os = "macos")]
+ pub use netwatch_darwin::monitor_network_changes_native;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ pub use netwatch_linux::monitor_network_changes_native;
+ 
+ type NetworkMonitorCallback = Box<dyn Fn() + Send + Sync + 'static>;
+diff --git a/adb/client/adbmdns/netwatch/netwatch_linux.rs b/adb/client/adbmdns/netwatch/netwatch_linux.rs
+index 18e1bdb..322d1ad 100644
+--- a/adb/client/adbmdns/netwatch/netwatch_linux.rs
++++ b/adb/client/adbmdns/netwatch/netwatch_linux.rs
+@@ -168,7 +168,7 @@ fn listen(callback: &(impl Fn() + Send + Sized)) -> Result<()> {
+     .context("Failed to open NetLink socket")?;
+ 
+     log::debug!("Creating NetlinkAddr");
+-    let sa = NetlinkAddr::new(0, libc::RTMGRP_LINK as u32);
++    let sa = NetlinkAddr::new(0, 1 /* RTMGRP_LINK */ as u32);
+     bind(fd.as_raw_fd(), &sa).context("Failed to bind NetLinkAddr")?;
+ 
+     let mut message_buf = MessageBuffer::default();

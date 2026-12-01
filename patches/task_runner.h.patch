@@ -1,0 +1,20 @@
+--- a/openscreen/platform/api/task_runner.h	2026-11-28 11:39:45.448952191 +0800
++++ b/openscreen/platform/api/task_runner.h	2026-11-28 12:09:38.036951508 +0800
+@@ -24,12 +24,12 @@
+  public:
+ // Seem to get an error using clang when compiling with -fno-exceptions:
+ //   error: implicit instantiation of undefined template 'std::__1::packaged_task<void () noexcept>'
+-#if __has_feature(cxx_exceptions)
+-  using Task = std::packaged_task<void() noexcept>;
+-#else
++//#if __has_feature(cxx_exceptions)
++//  using Task = std::packaged_task<void() noexcept>;
++//#else
++//  using Task = std::packaged_task<void()>;
++//#endif
+   using Task = std::packaged_task<void()>;
+-#endif
+-
+   virtual ~TaskRunner() = default;
+ 
+   // Takes any callable target (function, lambda-expression, std::bind result,
