@@ -9,7 +9,7 @@ compile_commands.json
 CTestTestfile.cmake
 build
 pack
-src
+/src/
 # remove git history
 git_remove_history.sh
 host-tools
