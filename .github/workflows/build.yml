@@ -29,7 +29,7 @@ on:
       release:
         description: 'publish to GitHub Releases'
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -50,7 +50,7 @@ jobs:
   # read the version, fetch the AOSP sources and build the host protoc once,
   # then share them with every build job through the cache
   prepare:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       cache-key: ${{ steps.version.outputs.cache-key }}
@@ -129,7 +129,7 @@ jobs:
   build:
     needs: prepare
     name: build (${{ matrix.toolchain }}, ${{ matrix.arch }})
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -209,6 +209,9 @@ jobs:
           git clone --depth 1 --branch "$MIMALLOC_REF" https://github.com/microsoft/mimalloc "$RUNNER_TEMP/mimalloc"
           chmod +x tools/zig/bin/aarch64-linux-musl-cc
           sh tools/zig/add-zig-targets.sh -b "$PWD/tools/zig/bin" -m "$RUNNER_TEMP/mimalloc"
+          # the wrapper only warns when mimalloc.o is missing, fail instead
+          test -s "tools/zig/lib/${{ steps.target.outputs.zig }}/mimalloc.o"
+          echo "MIMALLOC=1" >> "$GITHUB_ENV"
 
       - name: Build
         env:
@@ -240,6 +243,11 @@ jobs:
         run: |
           if [ "$TOOLCHAIN" = zig ]; then dir=build/host-$LINK-$ARCH; else dir=build/ndk-$LINK-$ARCH; fi
           file "$dir/bin/platform-tools/adb" "$dir/bin/build-tools/aapt2"
+          if [ "$TOOLCHAIN" = zig ]; then
+            for bin in "$dir/bin/platform-tools/adb" "$dir/bin/build-tools/aapt2"; do
+              grep -aq mimalloc "$bin" || { echo "::error::mimalloc is not linked into $bin"; exit 1; }
+            done
+          fi
           # static x86 binaries can run on the runner
           if [ "$TOOLCHAIN" = zig ] && { [ "$ARCH" = x86_64 ] || [ "$ARCH" = i686 ]; }; then
             "$dir/bin/platform-tools/adb" version
@@ -258,8 +266,9 @@ jobs:
 
   release:
     needs: [ prepare, build ]
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release)
-    runs-on: ubuntu-26.04
+    # only a manual run with the switch turned on publishes
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    runs-on: ubuntu-24.04
     concurrency:
       group: release
       cancel-in-progress: false
