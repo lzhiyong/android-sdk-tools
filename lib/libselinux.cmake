@@ -87,6 +87,14 @@ target_include_directories(libselinux PRIVATE
     ${SRC}/core/libpackagelistparser/include
     ${SRC}/pcre/include
     )
+    
 target_include_directories(libselinux PRIVATE
     ${SRC}/selinux/libselinux/src
     )
+    
+# bionic provides strlcpy, don't build the copy of selinux_internal.c
+if(ANDROID)
+    target_compile_definitions(libselinux PRIVATE HAVE_STRLCPY)
+endif()
+
+
