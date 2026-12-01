@@ -74,10 +74,6 @@ set(_cargo_env "")
 if(RUST_BUILD_STD)
   list(APPEND _cargo_args -Zbuild-std=std,panic_unwind)
   set(_cargo_env RUSTC_BOOTSTRAP=1)
-  # 32-bit ARM: module level asm fails to assemble with several codegen units
-  if(RUST_TARGET MATCHES "^(arm|thumb)")
-    list(APPEND _cargo_env CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1)
-  endif()
 endif()
 if(SDK_TERMUX_USB)
   # libusb1-sys: skip its build script, libusb comes from this project
@@ -89,6 +85,16 @@ string(REPLACE "-" "_" _env_triple "${RUST_TARGET}")
 set(_cflags "")
 if(CMAKE_C_COMPILER_TARGET)
   set(_cflags "--target=${CMAKE_C_COMPILER_TARGET}")
+endif()
+
+# The static libc.a of bionic (NDK r30) contains a Rust std of its own, which
+# also defines rust_eh_personality: make ours weak, so the two can be linked
+set(_post_lib ${_cargo_lib})
+set(_post_command "")
+if(ANDROID)
+  set(_post_lib ${_cargo_lib}.weak)
+  set(_post_command COMMAND ${CMAKE_OBJCOPY}
+      --weaken-symbol=rust_eh_personality ${_cargo_lib} ${_post_lib})
 endif()
 
 # cargo does its own change detection, so always run it
@@ -103,7 +109,8 @@ add_custom_target(adb_rust_build
           --target ${RUST_TARGET}
           --manifest-path ${CMAKE_SOURCE_DIR}/patches/rust/adb_rust/Cargo.toml
           ${_cargo_args}
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_cargo_lib} ${ADB_RUST_LIB}
+  ${_post_command}
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_post_lib} ${ADB_RUST_LIB}
   BYPRODUCTS ${ADB_RUST_LIB}
   COMMENT "Building Rust code of adb (${RUST_TARGET})"
   USES_TERMINAL
